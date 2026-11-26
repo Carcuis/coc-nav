@@ -92,6 +92,19 @@ const expandChildren = (symbol: DocumentSymbol): Array<DocumentSymbol> => {
   );
 };
 
+const selectorMatches = (selector: unknown, filetype: string): boolean => {
+  const matchesLanguage = (candidate: unknown): boolean =>
+    typeof candidate === 'object' &&
+    candidate !== null &&
+    'language' in candidate &&
+    candidate.language === filetype;
+
+  if (typeof selector === 'string') return selector.includes(filetype);
+  if (Array.isArray(selector)) return selector.some((candidate) => candidate === filetype || matchesLanguage(candidate));
+
+  return matchesLanguage(selector);
+};
+
 export const nav = async (): Promise<void> => {
   const { document, position } = await workspace.getCurrentState();
   const tokenSource = new CancellationTokenSource();
@@ -104,17 +117,17 @@ export const nav = async (): Promise<void> => {
   const providers: DocumentSymbolProviders = Array.from(languages.documentSymbolManager.providers).filter(
     (v) =>
       // @ts-expect-error
-      v.selector.includes(filetype) || v.selector.flatMap((s) => s?.language).includes(filetype)
+      selectorMatches(v.selector, filetype)
   );
 
   if (providers.length === 0) return;
   const provider = providers[0].provider;
 
-  const symbols = (
-    (await provider.provideDocumentSymbols(document, tokenSource.token)) as ReadonlyArray<DocumentSymbol>
-  )
-    .map((v) => expandChildren(v))
-    .flat();
+  const result = (await provider.provideDocumentSymbols(document, tokenSource.token)) as
+    | ReadonlyArray<DocumentSymbol>
+    | null
+    | undefined;
+  const symbols = result ? result.map((v) => expandChildren(v)).flat() : [];
 
   let arr: ReadonlyArray<{ name: string; kind: SymbolKind; label: string }> = [];
   for (const sym of symbols) {
@@ -123,13 +136,16 @@ export const nav = async (): Promise<void> => {
     }
   }
 
-  await buffer.setVar(
-    'coc_nav',
-    arr.map(({ name, kind, label }) => ({
-      name,
-      label,
-      highlight: `CocSymbol${kindOrder[kind].charAt(0).toUpperCase()}${kindOrder[kind].slice(1)}`,
-    }))
-  );
-  workspace.nvim.call('coc#util#do_autocmd', ['CocNavChanged']);
+  const bufferExists = await workspace.nvim.call('bufexists', [bufnr]);
+  if (bufferExists) {
+    await buffer.setVar(
+      'coc_nav',
+      arr.map(({ name, kind, label }) => ({
+        name,
+        label,
+        highlight: `CocSymbol${kindOrder[kind].charAt(0).toUpperCase()}${kindOrder[kind].slice(1)}`,
+      }))
+    );
+    workspace.nvim.call('coc#util#do_autocmd', ['CocNavChanged']);
+  }
 };
